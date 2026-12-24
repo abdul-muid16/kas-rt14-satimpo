@@ -404,13 +404,18 @@
       const saldoAkhir = useMemo(() => Number(currentPeriod.openingBalance || 0) + totalPemasukan - totalPengeluaran, [currentPeriod.openingBalance, totalPemasukan, totalPengeluaran]);
 
       const duesStats = useMemo(() => {
-        const targetAnnual = activeResidents.reduce((s, r) => s + Number(r.monthlyFee || 0) * 12, 0);
-        const paidAnnual = yearPayments.reduce((s, p) => s + Number(p.amountPaid || 0), 0);
+        let targetAnnual = 0;
+        let paidAnnual = 0;
         let lunasCount = 0, sebagianCount = 0, belumCount = 0;
         activeResidents.forEach((r) => {
-          const rPaid = yearPayments.filter((p) => p.residentId === r.id).reduce((s, p) => s + Number(p.amountPaid || 0), 0);
-          const rTarget = Number(r.monthlyFee || 0) * 12;
-          if (rPaid >= rTarget && rTarget > 0) lunasCount++;
+          const rPays = yearPayments.filter((p) => p.residentId === r.id);
+          const exemptMonths = rPays.filter((p) => p.status === 'P' || p.status === 'BM').length;
+          const activeMonths = Math.max(0, 12 - exemptMonths);
+          const rTarget = Number(r.monthlyFee || 0) * activeMonths;
+          const rPaid = rPays.filter((p) => p.status !== 'P' && p.status !== 'BM').reduce((s, p) => s + Number(p.amountPaid || 0), 0);
+          targetAnnual += rTarget;
+          paidAnnual += rPaid;
+          if (rTarget === 0 || rPaid >= rTarget) lunasCount++;
           else if (rPaid > 0) sebagianCount++;
           else belumCount++;
         });
@@ -618,6 +623,48 @@
 
         await logAudit('CATAT IURAN', `${resident.houseNo} bayar ${monthLabels} (${formatRp(totalPaid)})`);
         showToast(`Pembayaran ${resident.houseNo} berhasil dicatat!`);
+        setPayModal(null);
+      };
+
+      const handleSetMonthStatus = async ({ resident, monthsSelected, status }) => {
+        if (!monthsSelected.length) return showToast('Pilih minimal 1 bulan.', 'error');
+        const label = status === 'P' ? 'Pindah (P)' : 'Belum Masuk (BM)';
+        const monthLabels = monthsSelected.map((m) => MONTHS_SHORT[m - 1]).join(', ');
+        const base = db && user ? db.collection('artifacts').doc(appId).collection('public').doc('data') : null;
+
+        for (const m of monthsSelected) {
+          const existing = yearPayments.find((p) => p.residentId === resident.id && Number(p.month) === Number(m));
+          const pId = existing ? existing.id : `exempt-${Date.now()}-${m}`;
+          const pRec = {
+            id: pId,
+            residentId: resident.id,
+            year: Number(selectedYear),
+            month: Number(m),
+            amountDue: 0,
+            amountPaid: 0,
+            status,
+            date: todayStr(),
+            method: label,
+          };
+          setPayments((prev) => [...prev.filter((x) => x.id !== pId), pRec]);
+          if (base) await base.collection('rt14_payments').doc(pId).set(pRec);
+        }
+
+        // Hapus transaksi pemasukan iuran terkait bulan tersebut jika sebelumnya tercatat bayar
+        const matchingTx = transactions.filter(
+          (t) =>
+            Number(t.year) === Number(selectedYear) &&
+            t.category === 'Iuran Bulanan Warga' &&
+            t.sourceOrTarget === resident.houseNo &&
+            monthsSelected.some((m) => (t.description || '').includes(MONTHS_SHORT[m - 1]))
+        );
+        for (const tx of matchingTx) {
+          setTransactions((prev) => prev.filter((t) => t.id !== tx.id));
+          if (base) await base.collection('rt14_transactions').doc(tx.id).delete().catch(() => {});
+        }
+
+        await logAudit('UBAH STATUS IURAN', `${resident.houseNo} (${resident.name}) bulan ${monthLabels} ${selectedYear} ditandai ${label}`);
+        showToast(`Bulan ${monthLabels} untuk ${resident.houseNo} ditandai ${label} (bebas kewajiban bayar).`);
         setPayModal(null);
       };
 
@@ -983,8 +1030,10 @@
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {residents.map((r, idx) => {
-                          const paid = yearPayments.filter((p) => p.residentId === r.id).reduce((s, p) => s + Number(p.amountPaid || 0), 0);
-                          const due = r.status === 'aktif' ? Number(r.monthlyFee) * 12 : 0;
+                          const rPays = yearPayments.filter((p) => p.residentId === r.id);
+                          const exemptMonths = rPays.filter((p) => p.status === 'P' || p.status === 'BM').length;
+                          const paid = rPays.filter((p) => p.status !== 'P' && p.status !== 'BM').reduce((s, p) => s + Number(p.amountPaid || 0), 0);
+                          const due = r.status === 'aktif' ? Number(r.monthlyFee) * Math.max(0, 12 - exemptMonths) : 0;
                           return (
                             <tr key={r.id} className="hover:bg-slate-50">
                               <td className="p-2.5 text-center text-xs font-semibold text-slate-500 sticky left-0 bg-white z-10 border-r border-slate-100">{idx + 1}</td>
@@ -1012,7 +1061,16 @@
               {activeTab === 'rekap-pembayaran' && (
                 <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-5 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
-                    <h2 className="text-base lg:text-lg font-bold text-teal-950">Matrix Pembayaran Iuran — {selectedYear}</h2>
+                    <div>
+                      <h2 className="text-base lg:text-lg font-bold text-teal-950">Matrix Pembayaran Iuran — {selectedYear}</h2>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 mt-1">
+                        <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-emerald-500 text-white inline-flex items-center justify-center font-bold text-[10px]">✓</span> Lunas</span>
+                        <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-amber-400 text-slate-900 inline-flex items-center justify-center font-bold text-[10px]">½</span> Sebagian</span>
+                        <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-rose-100 text-rose-700 inline-flex items-center justify-center font-bold text-[10px]">×</span> Belum</span>
+                        <span className="flex items-center gap-1"><span className="w-4 h-4 rounded bg-slate-500 text-white inline-flex items-center justify-center font-bold text-[10px]">P</span> Pindah (Bebas)</span>
+                        <span className="flex items-center gap-1"><span className="w-5 h-4 rounded bg-sky-500 text-white inline-flex items-center justify-center font-bold text-[9px]">BM</span> Belum Masuk (Bebas)</span>
+                      </div>
+                    </div>
                     <input
                       type="text"
                       value={matrixSearch}
@@ -1046,7 +1104,7 @@
                           })
                           .map((r, rIdx) => {
                           const rPays = yearPayments.filter((p) => p.residentId === r.id);
-                          const paidTotal = rPays.reduce((s, p) => s + Number(p.amountPaid || 0), 0);
+                          const paidTotal = rPays.filter((p) => p.status !== 'P' && p.status !== 'BM').reduce((s, p) => s + Number(p.amountPaid || 0), 0);
                           return (
                             <tr key={r.id} className="hover:bg-teal-50/40">
                               <td className="p-2 text-center font-semibold text-slate-500 sticky left-0 bg-white z-10 border-r border-slate-100">{rIdx + 1}</td>
@@ -1055,13 +1113,33 @@
                               <td className="p-2 text-slate-600 whitespace-nowrap">{r.religion || r.category || '-'}</td>
                               {MONTHS_SHORT.map((m, i) => {
                                 const p = rPays.find((x) => Number(x.month) === i + 1);
+                                const st = p?.status;
                                 const paid = Number(p?.amountPaid || 0);
                                 const due = Number(r.monthlyFee);
-                                const cls = paid >= due && due > 0 ? 'bg-emerald-500 text-white' : paid > 0 ? 'bg-amber-400 text-slate-900' : 'bg-rose-100 text-rose-700';
+                                let cls = 'bg-rose-100 text-rose-700';
+                                let sym = '×';
+                                let title = `${r.houseNo} - ${m}: Belum Bayar`;
+                                if (st === 'P') {
+                                  cls = 'bg-slate-500 text-white text-[10px]';
+                                  sym = 'P';
+                                  title = `${r.houseNo} - ${m}: Pindah (Tidak dikenai kewajiban bayar)`;
+                                } else if (st === 'BM') {
+                                  cls = 'bg-sky-500 text-white text-[9px]';
+                                  sym = 'BM';
+                                  title = `${r.houseNo} - ${m}: Belum Masuk (Tidak dikenai kewajiban bayar)`;
+                                } else if (paid >= due && due > 0) {
+                                  cls = 'bg-emerald-500 text-white';
+                                  sym = '✓';
+                                  title = `${r.houseNo} - ${m}: Lunas (${formatRp(paid)})`;
+                                } else if (paid > 0) {
+                                  cls = 'bg-amber-400 text-slate-900';
+                                  sym = '½';
+                                  title = `${r.houseNo} - ${m}: Sebagian (${formatRp(paid)})`;
+                                }
                                 return (
                                   <td key={m} className="p-1 text-center">
-                                    <button disabled={!isAdmin} onClick={() => isAdmin && setPayModal({ resident: r, preselectedMonth: i + 1 })} className={`w-7 h-7 rounded-md font-bold ${cls}`}>
-                                      {paid >= due && due > 0 ? '✓' : paid > 0 ? '½' : '×'}
+                                    <button disabled={!isAdmin} onClick={() => isAdmin && setPayModal({ resident: r, preselectedMonth: i + 1 })} title={title} className={`w-7 h-7 rounded-md font-bold ${cls}`}>
+                                      {sym}
                                     </button>
                                   </td>
                                 );
@@ -1072,6 +1150,32 @@
                         })}
                       </tbody>
                     </table>
+                  </div>
+                  {/* Keterangan / Legenda di bawah tabel Matrix */}
+                  <div className="pt-3 border-t border-slate-100">
+                    <div className="text-xs font-bold text-teal-950 mb-2">Keterangan Tanda:</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs text-slate-600">
+                      <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1.5">
+                        <span className="w-5 h-5 rounded bg-emerald-500 text-white inline-flex items-center justify-center font-bold text-[11px] shrink-0">✓</span>
+                        <span><strong>Lunas</strong> — Sudah bayar penuh</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-1.5">
+                        <span className="w-5 h-5 rounded bg-amber-400 text-slate-900 inline-flex items-center justify-center font-bold text-[11px] shrink-0">½</span>
+                        <span><strong>Sebagian</strong> — Cicilan / kurang</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-rose-50 border border-rose-100 rounded-lg px-2.5 py-1.5">
+                        <span className="w-5 h-5 rounded bg-rose-100 text-rose-700 inline-flex items-center justify-center font-bold text-[11px] shrink-0">×</span>
+                        <span><strong>Belum</strong> — Belum membayar</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                        <span className="w-5 h-5 rounded bg-slate-500 text-white inline-flex items-center justify-center font-bold text-[10px] shrink-0">P</span>
+                        <span><strong>Pindah</strong> — Bebas kewajiban bayar</span>
+                      </div>
+                      <div className="flex items-center gap-2 bg-sky-50 border border-sky-100 rounded-lg px-2.5 py-1.5">
+                        <span className="w-6 h-5 rounded bg-sky-500 text-white inline-flex items-center justify-center font-bold text-[9px] shrink-0">BM</span>
+                        <span><strong>Belum Masuk</strong> — Bebas kewajiban bayar</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1219,7 +1323,7 @@
 
           {txModal && <TransactionModal modal={txModal} settings={settings} onClose={() => setTxModal(null)} onSave={handleSaveTransaction} />}
           {resModal && <ResidentModal modal={resModal} onClose={() => setResModal(null)} onSave={handleSaveResident} />}
-          {payModal && <PaymentModal resident={payModal.resident} preselectedMonth={payModal.preselectedMonth} year={selectedYear} onClose={() => setPayModal(null)} onSave={handleRecordPayment} onReset={handleResetPayment} />}
+          {payModal && <PaymentModal resident={payModal.resident} preselectedMonth={payModal.preselectedMonth} year={selectedYear} onClose={() => setPayModal(null)} onSave={handleRecordPayment} onSetStatus={handleSetMonthStatus} onReset={handleResetPayment} />}
         </div>
       );
     }
@@ -1373,7 +1477,7 @@
       );
     }
 
-    function PaymentModal({ resident, preselectedMonth, year, onClose, onSave, onReset }) {
+    function PaymentModal({ resident, preselectedMonth, year, onClose, onSave, onSetStatus, onReset }) {
       const [monthsSelected, setMonthsSelected] = useState(preselectedMonth ? [preselectedMonth] : [new Date().getMonth() + 1]);
       const [amountPerMonth, setAmountPerMonth] = useState(resident.monthlyFee);
       const [date, setDate] = useState(todayStr());
@@ -1382,7 +1486,7 @@
       return (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-3">
-            <h3 className="text-lg font-bold">Catat / Reset Bayar — {resident.houseNo}</h3>
+            <h3 className="text-lg font-bold">Catat / Ubah Status — {resident.houseNo}</h3>
             <p className="text-xs text-slate-500">{resident.name}</p>
             <div className="grid grid-cols-4 gap-2">
               {MONTHS_SHORT.map((m, i) => (
@@ -1395,6 +1499,14 @@
               <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full border rounded-xl px-3 py-2 text-sm" />
             </div>
             <select value={method} onChange={(e) => setMethod(e.target.value)} className="w-full border rounded-xl px-3 py-2 text-sm"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option></select>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button type="button" onClick={() => onSetStatus && onSetStatus({ resident, monthsSelected, status: 'P' })} className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-bold">
+                Tandai Pindah (P)
+              </button>
+              <button type="button" onClick={() => onSetStatus && onSetStatus({ resident, monthsSelected, status: 'BM' })} className="px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-bold">
+                Tandai Belum Masuk (BM)
+              </button>
+            </div>
             <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
               <button type="button" onClick={() => onReset && onReset({ resident, monthsSelected })} className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">
                 Reset ke Belum Bayar (×)
