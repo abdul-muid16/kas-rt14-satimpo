@@ -263,6 +263,7 @@
       const [txFilterMonth, setTxFilterMonth] = useState('all');
       const [txFilterType, setTxFilterType] = useState('all');
       const [resSearch, setResSearch] = useState('');
+      const [matrixSearch, setMatrixSearch] = useState('');
 
       const [txModal, setTxModal] = useState(null);
       const [resModal, setResModal] = useState(null);
@@ -829,7 +830,16 @@
               {/* REKAP PEMBAYARAN MATRIX */}
               {activeTab === 'rekap-pembayaran' && (
                 <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-5 space-y-4">
-                  <h2 className="text-lg font-bold text-teal-950">Matrix Pembayaran Iuran — {selectedYear}</h2>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <h2 className="text-lg font-bold text-teal-950">Matrix Pembayaran Iuran — {selectedYear}</h2>
+                    <input
+                      type="text"
+                      value={matrixSearch}
+                      onChange={(e) => setMatrixSearch(e.target.value)}
+                      placeholder="Cari nama atau no. rumah..."
+                      className="border border-slate-200 rounded-xl px-3 py-2 text-sm w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs text-left border-collapse">
                       <thead>
@@ -837,12 +847,23 @@
                           <th className="p-2 text-center w-10">No</th>
                           <th className="p-2 sticky left-0 bg-teal-900">No. Rumah</th>
                           <th className="p-2 min-w-[140px]">Nama</th>
+                          <th className="p-2 min-w-[100px]">Agama</th>
                           {MONTHS_SHORT.map((m) => <th key={m} className="p-2 text-center">{m}</th>)}
                           <th className="p-2 text-right">Terbayar</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {residents.map((r, rIdx) => {
+                        {residents
+                          .filter((r) => {
+                            const q = matrixSearch.toLowerCase().trim();
+                            if (!q) return true;
+                            return (
+                              (r.name || '').toLowerCase().includes(q) ||
+                              (r.houseNo || '').toLowerCase().includes(q) ||
+                              (r.religion || r.category || '').toLowerCase().includes(q)
+                            );
+                          })
+                          .map((r, rIdx) => {
                           const rPays = yearPayments.filter((p) => p.residentId === r.id);
                           const paidTotal = rPays.reduce((s, p) => s + Number(p.amountPaid || 0), 0);
                           return (
@@ -850,6 +871,7 @@
                               <td className="p-2 text-center font-semibold text-slate-500">{rIdx + 1}</td>
                               <td className="p-2 font-bold sticky left-0 bg-white">{r.houseNo}</td>
                               <td className="p-2">{r.name}</td>
+                              <td className="p-2 text-slate-600">{r.religion || r.category || '-'}</td>
                               {MONTHS_SHORT.map((m, i) => {
                                 const p = rPays.find((x) => Number(x.month) === i + 1);
                                 const paid = Number(p?.amountPaid || 0);
@@ -961,18 +983,22 @@
                   <p className="text-sm font-bold text-teal-100">{settings.titleLine2}</p>
                 </div>
                 <div className="p-5 space-y-3">
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <button onClick={() => { setActiveTab('laporan-kas'); setShowWelcomePopup(false); }} className="p-3 rounded-2xl bg-teal-50 border border-teal-200 flex flex-col items-center gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <button onClick={() => { setActiveTab('laporan-kas'); setShowWelcomePopup(false); }} className="p-3 rounded-2xl bg-teal-50 border border-teal-200 flex flex-col items-center gap-2 hover:bg-teal-100 transition">
                       <span className="text-2xl">📄</span>
                       <span className="text-[11px] font-bold text-teal-950 text-center">Mutasi Kas RT</span>
                     </button>
-                    <button onClick={() => { setActiveTab('rekap-pembayaran'); setShowWelcomePopup(false); }} className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col items-center gap-2">
+                    <button onClick={() => { setActiveTab('rekap-pembayaran'); setShowWelcomePopup(false); }} className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col items-center gap-2 hover:bg-emerald-100 transition">
                       <span className="text-2xl">👥</span>
                       <span className="text-[11px] font-bold text-emerald-950 text-center">Laporan Iuran</span>
                     </button>
-                    <button onClick={() => window.open(settings.spreadsheet2026Url, '_blank', 'noopener,noreferrer')} className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col items-center gap-2">
+                    <button onClick={() => window.open(settings.spreadsheet2026Url, '_blank', 'noopener,noreferrer')} className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col items-center gap-2 hover:bg-amber-100 transition">
                       <span className="text-2xl">📗</span>
                       <span className="text-[11px] font-bold text-amber-950 text-center">Arsip 2026 ↗</span>
+                    </button>
+                    <button onClick={() => { setActiveTab('login'); setShowWelcomePopup(false); }} className="p-3 rounded-2xl bg-slate-100 border border-slate-300 flex flex-col items-center gap-2 hover:bg-slate-200 transition">
+                      <span className="text-2xl">🔐</span>
+                      <span className="text-[11px] font-bold text-slate-900 text-center">Login Admin</span>
                     </button>
                   </div>
                   <button onClick={() => { setActiveTab('dashboard'); setShowWelcomePopup(false); }} className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold">Lihat Dashboard Lengkap</button>
