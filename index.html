@@ -496,6 +496,39 @@
         setPayModal(null);
       };
 
+      const handleResetPayment = async ({ resident, monthsSelected }) => {
+        if (!monthsSelected.length) return showToast('Pilih minimal 1 bulan yang ingin di-reset.', 'error');
+        const monthLabels = monthsSelected.map((m) => MONTHS_SHORT[m - 1]).join(', ');
+        const base = db && user ? db.collection('artifacts').doc(appId).collection('public').doc('data') : null;
+
+        let removedAmount = 0;
+        for (const m of monthsSelected) {
+          const existing = yearPayments.find((p) => p.residentId === resident.id && Number(p.month) === Number(m));
+          if (existing) {
+            removedAmount += Number(existing.amountPaid || 0);
+            setPayments((prev) => prev.filter((x) => x.id !== existing.id));
+            if (base) await base.collection('rt14_payments').doc(existing.id).delete().catch(() => {});
+          }
+        }
+
+        // Hapus transaksi pemasukan iuran terkait warga & tahun ini jika ada
+        const matchingTx = transactions.filter(
+          (t) =>
+            Number(t.year) === Number(selectedYear) &&
+            t.category === 'Iuran Bulanan Warga' &&
+            t.sourceOrTarget === resident.houseNo &&
+            monthsSelected.some((m) => (t.description || '').includes(MONTHS_SHORT[m - 1]))
+        );
+        for (const tx of matchingTx) {
+          setTransactions((prev) => prev.filter((t) => t.id !== tx.id));
+          if (base) await base.collection('rt14_transactions').doc(tx.id).delete().catch(() => {});
+        }
+
+        await logAudit('RESET IURAN', `${resident.houseNo} (${resident.name}) reset bulan ${monthLabels} ${selectedYear} (${formatRp(removedAmount)})`);
+        showToast(`Status bulan ${monthLabels} untuk ${resident.houseNo} dikembalikan ke Belum Bayar (×).`);
+        setPayModal(null);
+      };
+
       const handleExcelUpload = async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -1030,7 +1063,7 @@
 
           {txModal && <TransactionModal modal={txModal} settings={settings} onClose={() => setTxModal(null)} onSave={handleSaveTransaction} />}
           {resModal && <ResidentModal modal={resModal} onClose={() => setResModal(null)} onSave={handleSaveResident} />}
-          {payModal && <PaymentModal resident={payModal.resident} preselectedMonth={payModal.preselectedMonth} year={selectedYear} onClose={() => setPayModal(null)} onSave={handleRecordPayment} />}
+          {payModal && <PaymentModal resident={payModal.resident} preselectedMonth={payModal.preselectedMonth} year={selectedYear} onClose={() => setPayModal(null)} onSave={handleRecordPayment} onReset={handleResetPayment} />}
         </div>
       );
     }
@@ -1092,28 +1125,7 @@
       );
     }
 
-    function ResidentModal({ modal, onClose, onSave }) {
-      const [form, setForm] = useState(modal.data);
-      return (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <form onSubmit={(e) => { e.preventDefault(); onSave(form); }} className="bg-white rounded-2xl max-w-md w-full p-6 space-y-3">
-            <h3 className="text-lg font-bold">{modal.mode === 'edit' ? 'Edit Warga' : 'Tambah Warga'}</h3>
-            <input type="text" required value={form.houseNo} onChange={(e) => setForm({ ...form, houseNo: e.target.value })} placeholder="No. Rumah" className="w-full border rounded-xl px-3 py-2 text-sm" />
-            <input type="text" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Nama KK" className="w-full border rounded-xl px-3 py-2 text-sm" />
-            <input type="number" required value={form.monthlyFee} onChange={(e) => setForm({ ...form, monthlyFee: e.target.value })} placeholder="Tarif / Bulan" className="w-full border rounded-xl px-3 py-2 text-sm font-bold" />
-            <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="w-full border rounded-xl px-3 py-2 text-sm">
-              <option value="aktif">Aktif</option><option value="nonaktif">Nonaktif</option>
-            </select>
-            <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl border text-sm">Batal</button>
-              <button type="submit" className="px-5 py-2 rounded-xl bg-teal-800 text-white text-sm font-semibold">Simpan</button>
-            </div>
-          </form>
-        </div>
-      );
-    }
-
-    function PaymentModal({ resident, preselectedMonth, year, onClose, onSave }) {
+    function PaymentModal({ resident, preselectedMonth, year, onClose, onSave, onReset }) {
       const [monthsSelected, setMonthsSelected] = useState(preselectedMonth ? [preselectedMonth] : [new Date().getMonth() + 1]);
       const [amountPerMonth, setAmountPerMonth] = useState(resident.monthlyFee);
       const [date, setDate] = useState(todayStr());
@@ -1122,7 +1134,7 @@
       return (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-3">
-            <h3 className="text-lg font-bold">Catat Bayar — {resident.houseNo}</h3>
+            <h3 className="text-lg font-bold">Catat / Reset Bayar — {resident.houseNo}</h3>
             <p className="text-xs text-slate-500">{resident.name}</p>
             <div className="grid grid-cols-4 gap-2">
               {MONTHS_SHORT.map((m, i) => (
@@ -1132,9 +1144,14 @@
             <input type="number" value={amountPerMonth} onChange={(e) => setAmountPerMonth(e.target.value)} className="w-full border rounded-xl px-3 py-2 text-sm font-bold" />
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full border rounded-xl px-3 py-2 text-sm" />
             <select value={method} onChange={(e) => setMethod(e.target.value)} className="w-full border rounded-xl px-3 py-2 text-sm"><option value="Transfer">Transfer</option><option value="Tunai">Tunai</option></select>
-            <div className="flex justify-end gap-2 pt-2">
-              <button onClick={onClose} className="px-4 py-2 rounded-xl border text-sm">Batal</button>
-              <button onClick={() => onSave({ resident, monthsSelected, amountPerMonth, date, method })} className="px-5 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold">Simpan Pembayaran</button>
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+              <button type="button" onClick={() => onReset && onReset({ resident, monthsSelected })} className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">
+                Reset ke Belum Bayar (×)
+              </button>
+              <div className="flex gap-2">
+                <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl border text-sm">Batal</button>
+                <button type="button" onClick={() => onSave({ resident, monthsSelected, amountPerMonth, date, method })} className="px-5 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold">Simpan Pembayaran</button>
+              </div>
             </div>
           </div>
         </div>
