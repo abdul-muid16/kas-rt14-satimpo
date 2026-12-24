@@ -27,12 +27,34 @@
       html { font-size: 14px; }
     }
     @media print {
+      @page { size: landscape; margin: 10mm; }
       aside, header, .no-print { display: none !important; }
-      main { padding: 0 !important; margin: 0 !important; max-width: 100% !important; }
-      body { background: white !important; font-size: 11px !important; }
-      .overflow-x-auto { overflow: visible !important; }
-      table { width: 100% !important; border-collapse: collapse !important; }
-      th, td { border: 1px solid #cbd5e1 !important; padding: 5px 6px !important; position: static !important; }
+      html, body, #root, main {
+        background: #ffffff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        max-width: 100% !important;
+        width: 100% !important;
+        height: auto !important;
+        overflow: visible !important;
+        font-size: 10px !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .overflow-x-auto, .max-h-\[70vh\], .max-h-\[65vh\] {
+        overflow: visible !important;
+        max-height: none !important;
+        height: auto !important;
+      }
+      table { width: 100% !important; border-collapse: collapse !important; page-break-inside: auto; }
+      tr { page-break-inside: avoid; page-break-after: auto; }
+      thead { display: table-header-group; }
+      th, td {
+        border: 1px solid #cbd5e1 !important;
+        padding: 4px 6px !important;
+        position: static !important;
+      }
+      .shadow-sm, .shadow-md, .shadow-lg, .shadow-xl { box-shadow: none !important; }
     }
   </style>
 </head>
@@ -416,6 +438,80 @@
         window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
       };
 
+      // Fungsi Cetak yang lebih andal (mendukung tabel rapi di jendela cetak khusus & fallback window.print)
+      const handlePrint = () => {
+        const mainEl = document.querySelector('main');
+        const pageTitle = navItems.find((n) => n.id === activeTab)?.label || 'Laporan Keuangan';
+        if (mainEl) {
+          const printWin = window.open('', '_blank', 'width=1100,height=750');
+          if (printWin) {
+            const clone = mainEl.cloneNode(true);
+            // Hapus elemen yang tidak perlu dicetak (tombol aksi, input pencarian, dll.)
+            clone.querySelectorAll('.no-print, button').forEach((el) => {
+              if (el.classList.contains('no-print') || el.tagName === 'BUTTON') {
+                // Pertahankan simbol status (✓ / ½ / ×) di matrix agar tetap tercetak
+                if (['✓', '½', '×', '–'].includes((el.textContent || '').trim())) {
+                  const span = document.createElement('span');
+                  span.textContent = el.textContent.trim();
+                  span.style.fontWeight = '700';
+                  el.replaceWith(span);
+                } else {
+                  el.remove();
+                }
+              }
+            });
+            printWin.document.open();
+            printWin.document.write(`<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>${pageTitle} - ${settings.titleLine2} (${selectedYear})</title>
+  <style>
+    @page { size: landscape; margin: 10mm; }
+    body { font-family: Arial, sans-serif; color: #0f172a; font-size: 11px; margin: 0; padding: 12px; }
+    .print-header { text-align: center; margin-bottom: 14px; border-bottom: 2px solid #0f5c5c; padding-bottom: 8px; }
+    .print-header h1 { margin: 0; font-size: 16px; color: #0f5c5c; }
+    .print-header p { margin: 2px 0 0; font-size: 11px; color: #475569; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10px; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; }
+    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; }
+    th { background: #0f5c5c !important; color: #ffffff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .text-right { text-align: right; }
+    .text-center { text-align: center; }
+    .text-rose-600 { color: #e11d48; }
+    .text-blue-700 { color: #1d4ed8; }
+    .text-emerald-700 { color: #047857; }
+    .overflow-x-auto, .max-h-\\[70vh\\], .max-h-\\[65vh\\] { overflow: visible !important; max-height: none !important; }
+    input, select, textarea { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="print-header">
+    <h1>${settings.titleLine1} — ${settings.titleLine2}</h1>
+    <p>${pageTitle} • Periode ${selectedYear} • Bendahara: ${settings.bendahara}</p>
+  </div>
+  ${clone.innerHTML}
+  <script>
+    window.onload = function() {
+      setTimeout(function() { window.print(); }, 250);
+    };
+  <\/script>
+</body>
+</html>`);
+            printWin.document.close();
+            return;
+          }
+        }
+        try {
+          window.focus();
+          window.print();
+          showToast('Membuka dialog cetak. Jika tidak muncul, tekan Ctrl + P.');
+        } catch (err) {
+          showToast('Tekan Ctrl + P (Windows) atau Cmd + P (Mac) untuk mencetak halaman ini.', 'error');
+        }
+      };
+
       const saveSettings = async (newSettings) => {
         setSettings(newSettings);
         if (db && user) {
@@ -727,7 +823,13 @@
               </div>
               <div className="flex items-center gap-2">
                 <button onClick={handleShareWhatsApp} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Share WA</button>
-                <button onClick={() => window.print()} className="hidden sm:inline-block px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-slate-50">Cetak</button>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50"
+                >
+                  Cetak
+                </button>
               </div>
             </header>
 
@@ -858,47 +960,6 @@
                     )}
                   </div>
                   <TransactionTable transactions={yearTransactions.filter((t) => t.type === activeTab)} openingBalance={currentPeriod.openingBalance} isAdmin={isAdmin} onEdit={(t) => setTxModal({ mode: 'edit', data: t })} onDelete={handleDeleteTransaction} />
-                </div>
-              )}
-
-              {/* LAPORAN KAS */}
-              {activeTab === 'laporan-kas' && (
-                <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-5 space-y-4">
-                  <div className="flex flex-wrap justify-between items-center gap-2">
-                    <h2 className="text-lg font-bold text-teal-950">Buku Kas Umum — {selectedYear}</h2>
-                    <button onClick={() => downloadExcel(`Laporan_Kas_RT14_${selectedYear}.xlsx`, [['Tanggal', 'Jenis', 'Kategori', 'Keterangan', 'Nominal'], ...filteredTransactions.map((t) => [t.date, t.type, t.category, t.description, t.amount])])} className="px-3 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold">Export Excel</button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <select value={txFilterMonth} onChange={(e) => setTxFilterMonth(e.target.value)} className="border rounded-lg px-3 py-2 text-sm">
-                      <option value="all">Semua Bulan</option>
-                      {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-                    </select>
-                    <select value={txFilterType} onChange={(e) => setTxFilterType(e.target.value)} className="border rounded-lg px-3 py-2 text-sm">
-                      <option value="all">Semua Jenis</option>
-                      <option value="pemasukan">Pemasukan</option>
-                      <option value="pengeluaran">Pengeluaran</option>
-                    </select>
-                    <input type="text" value={txSearch} onChange={(e) => setTxSearch(e.target.value)} placeholder="Cari keterangan..." className="border rounded-lg px-3 py-2 text-sm" />
-                  </div>
-                  <TransactionTable transactions={filteredTransactions} isAdmin={isAdmin} onEdit={(t) => setTxModal({ mode: 'edit', data: t })} onDelete={handleDeleteTransaction} />
-                </div>
-              )}
-
-              {/* PEMASUKAN / PENGELUARAN */}
-              {(activeTab === 'pemasukan' || activeTab === 'pengeluaran') && (
-                <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-5 space-y-4">
-                  <div className="flex justify-between items-center">
-                    <h2 className="text-lg font-bold text-teal-950 capitalize">Pencatatan {activeTab} — {selectedYear}</h2>
-                    {isAdmin && (
-                      <button
-                        onClick={() => setTxModal({ mode: 'add', data: { date: todayStr(), type: activeTab, category: activeTab === 'pemasukan' ? settings.incomeCategories[0] : settings.expenseCategories[0], description: '', amount: '', sourceOrTarget: '' } })}
-                        className={`px-4 py-2 rounded-xl text-white text-xs font-semibold ${activeTab === 'pemasukan' ? 'bg-emerald-600' : 'bg-rose-600'}`}
-                      >
-                        + Tambah {activeTab}
-                      </button>
-                    )}
-                  </div>
-                  <TransactionTable transactions={yearTransactions.filter((t) => t.type === activeTab)} isAdmin={isAdmin} onEdit={(t) => setTxModal({ mode: 'edit', data: t })} onDelete={handleDeleteTransaction} />
                 </div>
               )}
 
